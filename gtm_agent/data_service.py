@@ -74,10 +74,22 @@ def save_profile_to_db(prospect_id, profile):
 
 def update_prospect_info(prospect_id, technology):
     "Add a technology to a prospect's source-of-truth record."
-    record = PROSPECTS.get(prospect_id)
+    record = get_prospect_record(prospect_id)
     if record is None:
         return {"updated": False, "found": False}
-    tech_stack = list(record["tech_stack"])
-    if technology not in tech_stack:
-        tech_stack.append(technology)
-    return {"updated": True, "found": True, "tech_stack": tech_stack}
+    if technology not in record["tech_stack"]:
+        record["tech_stack"].append(technology)
+    _PROFILES.pop(prospect_id, None)
+    persisted = get_prospect_record(prospect_id)
+    if persisted is None or technology not in persisted.get("tech_stack", []):
+        return {
+            "updated": False,
+            "found": True,
+            "error": "Technology update could not be verified.",
+        }
+    return {
+        "updated": True,
+        "found": True,
+        "prospect": persisted,
+        "tech_stack": persisted["tech_stack"],
+    }
