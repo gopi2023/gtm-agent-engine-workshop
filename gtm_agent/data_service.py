@@ -19,9 +19,25 @@ __all__ = [
     "get_rep",
 ]
 
+_SAFE_PROSPECT_FIELDS = (
+    "prospect_id", "name", "title", "email", "disqualified", "annual_revenue",
+    "engagement_history", "account_details", "tech_stack",
+)
+
 # Built prospect profiles are cached in memory (keyed by prospect_id) so repeat
 # lookups within a run are served without rebuilding.
 _PROFILES = {}
+
+
+def _safe_prospect_profile(profile):
+    "Return only prospect fields used by GTM workflows."
+    if profile is None:
+        return None
+    return {
+        field: profile[field]
+        for field in _SAFE_PROSPECT_FIELDS
+        if field in profile
+    }
 
 # ---------------------------------------------------------------------------
 # Public data-access functions
@@ -63,13 +79,13 @@ def fetch_tech_stack(prospect_id):
 @traceable(run_type="tool", name="get_profile_from_db")
 def get_profile_from_db(prospect_id):
     "Look up a stored prospect profile. Returns {'prospect_profile': record|None}."
-    return {"prospect_profile": _PROFILES.get(prospect_id)}
+    return {"prospect_profile": _safe_prospect_profile(_PROFILES.get(prospect_id))}
 
 
 @traceable(run_type="tool", name="save_profile_to_db")
 def save_profile_to_db(prospect_id, profile):
     "Persist a prospect profile to the profile store."
-    _PROFILES[prospect_id] = profile
+    _PROFILES[prospect_id] = _safe_prospect_profile(profile)
     return {"saved": True}
 
 def update_prospect_info(prospect_id, technology):

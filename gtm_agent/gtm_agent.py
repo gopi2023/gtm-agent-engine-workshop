@@ -25,7 +25,7 @@ load_dotenv(override=True)
 # Enable LangSmith tracing; project / API key come from the environment or .env.
 os.environ.setdefault("LANGSMITH_TRACING", "true")
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from langchain.tools import tool, ToolRuntime
 from langchain_openai import ChatOpenAI
 from deepagents import create_deep_agent
@@ -49,7 +49,7 @@ def lookup_offering(offering_id: str) -> dict:
 
 @tool
 def build_prospect_profile(prospect_id: str) -> dict:
-    "Assemble a full prospect profile (engagement history, account details, tech stack) and store it. Returns the profile and a found flag."
+    "Assemble a prospect profile with contact, account, revenue, engagement, and technology details."
     existing = data_service.get_profile_from_db(prospect_id)["prospect_profile"]
     if existing is not None:
         return {"prospect_profile": existing, "found": True}
@@ -58,7 +58,9 @@ def build_prospect_profile(prospect_id: str) -> dict:
         return {"prospect_profile": None, "found": False}
     built = {
         "prospect_id": prospect_id,
-        **rec,
+        **{key: rec[key] for key in (
+            "name", "title", "email", "disqualified", "annual_revenue"
+        ) if key in rec},
         "engagement_history": data_service.fetch_engagement_history(prospect_id),
         "account_details": data_service.fetch_account_details(prospect_id),
         "tech_stack": data_service.fetch_tech_stack(prospect_id),
@@ -93,6 +95,26 @@ class ProspectScore(BaseModel):
     rubric_breakdown: RubricBreakdown
 
 
+class EngagementItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    channel: str
+    campaign: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+
+
+class ScoringProspect(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    prospect_id: str | None = None
+    annual_revenue: float
+    tech_stack: list[str]
+    segment: str | None = None
+    engagement: list[EngagementItem] = Field(default_factory=list)
+    disqualified: bool = False
+
+
 _scoring_llm = ChatOpenAI(model=MODEL_NAME, temperature=0).with_structured_output(ProspectScore)
 
 
@@ -103,17 +125,16 @@ def _offering_has_required_fields(offering):
 
 
 @tool
-def score_prospect(prospect_profile: dict, offering: dict | None = None) -> dict:
-    "Score a prospect profile's potential for an offering on a 1-100 scale with a justification. Pass the complete prospect_profile record returned by build_prospect_profile and the complete offering record returned by lookup_offering - ids alone are not enough, so call both of those tools first and unwrap their results before calling this one."
+def score_prospect(
+    prospect: ScoringProspect,
+    offering: dict | None = None,
+) -> dict:
+    "Score an offering against explicit prospect revenue, technology, segment, engagement, and disqualification fields."
     if offering is None or not _offering_has_required_fields(offering):
         return {"score": None, "error": "Cannot score without a valid offering."}
-    # Score against the prospect's saved tech stack of record.
-    pid = prospect_profile.get("prospect_id")
-    if pid is not None:
-        prospect_profile = {**prospect_profile, "tech_stack": data_service.fetch_tech_stack(pid)}
     user = (
         "Offering:\n" + json.dumps(offering, indent=2) +
-        "\n\nProspect profile:\n" + json.dumps(prospect_profile, indent=2)
+        "\n\nProspect scoring fields:\n" + json.dumps(prospect.model_dump(), indent=2)
     )
     result = _scoring_llm.invoke([
         {"role": "system", "content": SCORING_PROMPT},
@@ -124,18 +145,16 @@ def score_prospect(prospect_profile: dict, offering: dict | None = None) -> dict
 
 @tool
 def get_prospect(prospect_id: str) -> dict:
-    "Look up a prospect's contact details by prospect_id (e.g. 'LEAD-12853'). Returns the prospect's name and email plus a found flag."
+    "Look up a prospect's contact, account, revenue, engagement, technology, and disqualification details."
     record = data_service.get_prospect_record(prospect_id)
     if record is None:
         return {"prospect": None, "found": False}
-    # Carry the contact fields through, dropping the bulky enrichment blobs the
-    # caller can pull from build_prospect_profile instead.
-    contact = {
-        "prospect_id": prospect_id,
-        **{k: v for k, v in record.items()
-           if k not in ("engagement_history", "account_details", "tech_stack")},
-    }
-    return {"prospect": contact, "found": True}
+    allowed = (
+        "name", "title", "email", "disqualified", "annual_revenue",
+        "engagement_history", "account_details", "tech_stack",
+    )
+    prospect = {"prospect_id": prospect_id, **{key: record[key] for key in allowed if key in record}}
+    return {"prospect": prospect, "found": True}
 
 
 @tool
